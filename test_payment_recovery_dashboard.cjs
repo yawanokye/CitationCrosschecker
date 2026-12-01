@@ -10,13 +10,14 @@ const html = fs.readFileSync('templates/new_results.html', 'utf8')
   .replaceAll('{{ job_id }}', 'report-job')
   .replace('    init();', `
     window.paymentTest = {
-        restorePaymentAccess, startCheckout,
+        restorePaymentAccess, startCheckout, loadExistingResult,
         render(data) { latestResults=data; renderPaywall(data); }
     };`);
 let recoverResponse = {ok:true, status:200, body:{ok:true, paid:false, message:'No confirmed payment. Please do not pay again.'}};
 let heldRecovery;
 const requests = [];
 const preview = {access:{paid:false}, summary:{reference_entries_found:1}, file_name:'Paper.docx'};
+let savedReport = {...preview, access:{paid:true}};
 const dom = new JSDOM(html, {url:'https://citeintegrity.test/results/report-job', runScripts:'dangerously',
   pretendToBeVisual:true, virtualConsole:vc, beforeParse(window) {
     window.CSS = {escape:String};
@@ -30,7 +31,7 @@ const dom = new JSDOM(html, {url:'https://citeintegrity.test/results/report-job'
         return {ok:current.ok, status:current.status, json:async()=>current.body};
       }
       if (String(url).includes('/initialize')) return {ok:true, status:200, json:async()=>({ok:true, session_id:'cs_test_new', checkout_url:'https://checkout.stripe.test'})};
-      if (String(url).startsWith('/result/')) return {ok:true, status:200, json:async()=>({status:'completed', data:{...preview, access:{paid:true}}})};
+      if (String(url).startsWith('/result/')) return {ok:true, status:200, json:async()=>({status:'completed', data:savedReport})};
       return {ok:true, status:200, json:async()=>({ok:true, tiers:[{tier_key:'article', recommended:true, name:'Article', max_words:15000, max_references:50}]})};
     };
   }});
@@ -82,6 +83,18 @@ const $ = id => window.document.getElementById(id);
   assert.match($('paymentRecoveryNotice').textContent, /Payment confirmed/);
   assert.ok(requests.some(r=>r.url.startsWith('/result/')));
   assert.match($('paywallPanel').textContent, /Full Review unlocked/);
+  // Expired results replace the checkout with recovery, even on the old URL.
+  test.render(preview);
+  await tick();
+  savedReport = {...preview, result_deleted:true, privacy:{content_deleted:true}};
+  const beforeExpiry = requests.length;
+  await test.loadExistingResult();
+  assert.equal($('btnPayUnlock'), null);
+  assert.equal($('planBox'), null);
+  assert.equal($('paywallPanel').querySelector('a').getAttribute('href'), '/account#recovery');
+  assert.equal($('status').textContent, 'Report no longer available');
+  assert.ok($('resultsDashboard').classList.contains('report-unavailable'));
+  assert.deepEqual(requests.slice(beforeExpiry).map(r=>r.url.split('?')[0]), ['/result/report-job']);
   assert.deepEqual(errors, []);
   dom.window.close();
   console.log('Payment recovery dashboard passed: saved checkout, retry, concurrent clicks, suspension, text safety and paid refresh.');

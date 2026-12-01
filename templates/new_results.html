@@ -131,6 +131,11 @@
             padding: 22px 24px 48px;
         }
 
+        .report-unavailable > :not(.topbar, #paywallPanel),
+        .report-unavailable .topbar .actions {
+            display: none;
+        }
+
         .topbar {
             display: grid;
             grid-template-columns: 1fr auto;
@@ -1518,7 +1523,7 @@
     </div>
 </header>
 
-<main class="container">
+<main class="container" id="resultsDashboard">
     <section class="topbar">
         <div class="page-title">
             <h1>Results Dashboard</h1>
@@ -2062,6 +2067,10 @@ document.addEventListener("DOMContentLoaded", function () {
         return data?.access?.paid === true;
     }
 
+    function reportContentDeleted(data) {
+        return data?.result_deleted === true || data?.privacy?.content_deleted === true;
+    }
+
     function shouldHideAccessPanel(data) {
         return data?.access?.developer_unlocked === true ||
             data?.access?.global_open_access === true ||
@@ -2224,6 +2233,19 @@ document.addEventListener("DOMContentLoaded", function () {
     function renderPaywall(data) {
         const panel = $("paywallPanel");
         if (!panel) return;
+        const deleted = reportContentDeleted(data);
+        $("resultsDashboard")?.classList.toggle("report-unavailable", deleted);
+        if (deleted) {
+            panel.dataset.renderKey = "report-unavailable";
+            panel.style.display = "block";
+            panel.innerHTML = `
+                <div class="paywall-card">
+                    <h2 class="paywall-title">This report is no longer available</h2>
+                    <p>The temporary report and manuscript were deleted. If you paid for this review, use your original payment reference to recover it. You may need to upload the same manuscript again.</p>
+                    <p><a class="btn btn-green" href="/account#recovery">Recover a paid review</a> <a href="mailto:support@citeintegrity.org">Email support</a></p>
+                </div>`;
+            return;
+        }
         if(data?.payment_recovery?.message)showPaymentMessage(data.payment_recovery.message);
 
         // Keep checkout fields and listeners stable while result tables refresh.
@@ -4332,7 +4354,17 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function renderAll(rawData) {
         if (!rawData) return;
-        const preserved = mergeResultPreservingCorrections(latestResults, normalizeData(rawData));
+        const incoming = normalizeData(rawData);
+        if (reportContentDeleted(incoming)) {
+            latestResults = incoming;
+            window.latestResults = incoming;
+            stopPollingStatus();
+            stopEnrichmentPolling();
+            renderPaywall(incoming);
+            setStatus("Report no longer available", "warn");
+            return;
+        }
+        const preserved = mergeResultPreservingCorrections(latestResults, incoming);
         const data = hydrateFinalDefaults(preserved);
         data.job_id = data.job_id || JOB_ID;
         latestResults = data;
@@ -5780,6 +5812,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 resultPollCount = 0;
                 const result = js.data || js.result;
                 renderAll(result);
+                if (reportContentDeleted(result)) return result;
                 if (resumeVerificationPolling(result)) setStatus(`Verification in progress: ${verificationCoverageCounts(result).processed}/${verificationCoverageCounts(result).expected}.`, "info");
                 else if (hasVerificationRows(result)) showVerificationResultStatus(result, hasRecoveryPayload(result) && hasClaimPayload(result));
                 else setStatus("Analysis loaded. Reference verification has not returned results yet.", "warn");
@@ -6092,7 +6125,8 @@ ${claimTable}
         setupTabs();
         setupFilters();
         setupActions();
-        await loadExistingResult(true);
+        const result = await loadExistingResult(true);
+        if (reportContentDeleted(result)) return;
         const paymentReturn = new URLSearchParams(window.location.search).get("payment");
         if (!DEMO_HIDE_PAYMENT_DETAILS && (savedCheckoutSession() || ["success", "pending"].includes(paymentReturn))) {
             await restorePaymentAccess();
